@@ -1,0 +1,21 @@
+
+# Python environment
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Dataset - do not upload
+dataset/
+
+# Temporary files
+*.log
+.DS_Store
+
+# Generated predictions and graphs
+outputs/predictions/
+outputs/*.png
+outputs/*.csv
