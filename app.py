@@ -33,7 +33,7 @@ DEVICE = torch.device(
 )
 
 SEGMENTATION_CHECKPOINT = Path(
-    "outputs/best_model.pth"
+    "outputs/ddl/ddl_best_model.pth"
 )
 
 CLASSIFICATION_CHECKPOINT = Path(
@@ -227,10 +227,10 @@ def classify_image(
 
 st.sidebar.title("⚙️ Model Information")
 
-st.sidebar.success("ResUNet + ResNet18")
+st.sidebar.success("Deep Delta (DDL) + ResNet18")
 
 st.sidebar.write("**Dataset:** BRISC MRI")
-st.sidebar.write("**Segmentation:** ResUNet")
+st.sidebar.write("**Segmentation:** Deep Delta Learning (DDL)")
 st.sidebar.write("**Classification:** ResNet18")
 st.sidebar.write("**Classification classes:** 4")
 st.sidebar.write("**Processing device:** " + str(DEVICE))
@@ -239,10 +239,10 @@ st.sidebar.divider()
 
 st.sidebar.subheader("Segmentation Test Performance")
 
-st.sidebar.metric("Dice Score", "81.56%")
-st.sidebar.metric("IoU", "71.89%")
-st.sidebar.metric("Precision", "85.14%")
-st.sidebar.metric("Recall", "82.00%")
+st.sidebar.metric("Dice Score", "81.75%")
+st.sidebar.metric("IoU", "72.51%")
+st.sidebar.metric("Precision", "86.12%")
+st.sidebar.metric("Recall", "81.71%")
 
 st.sidebar.divider()
 
@@ -625,5 +625,5 @@ st.warning(
 
 st.caption(
     "Brain Tumor Classification and Segmentation | "
-    "ResNet18 + ResUNet | BRISC MRI Dataset"
+    "ResNet18 + Deep Delta Learning (DDL) | BRISC MRI Dataset"
 )
