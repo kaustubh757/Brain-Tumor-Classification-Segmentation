@@ -1,102 +1,149 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
-class ResidualBlock(nn.Module):
-    def __init__(self, in_channels, out_channels):
+class DeepDeltaBlock(nn.Module):
+    """
+    Experimental Deep Delta block adapted for 2D CNN feature maps.
+
+    Feature-map version of a gated directional update:
+        X_new = X + beta * k * (v - <k, X>)
+
+    k is normalized across channels at each spatial location.
+    v and beta are scalar maps at each spatial location.
+    beta is constrained to (0, 2).
+    """ 
+
+    def __init__(self, channels: int):
         super().__init__()
-
-        self.conv1 = nn.Conv2d(
-            in_channels, out_channels, 3, padding=1, bias=False
+        self.pre = nn.Sequential(
+            nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(channels),
+            nn.ReLU(inplace=True),
         )
-        self.bn1 = nn.BatchNorm2d(out_channels)
 
-        self.conv2 = nn.Conv2d(
-            out_channels, out_channels, 3, padding=1, bias=False
+        self.k_branch = nn.Conv2d(channels, channels, kernel_size=3, padding=1)
+        self.v_branch = nn.Conv2d(channels, 1, kernel_size=1)
+        self.beta_branch = nn.Sequential(
+            nn.Conv2d(channels, 1, kernel_size=1),
+            nn.Sigmoid(),
         )
-        self.bn2 = nn.BatchNorm2d(out_channels)
 
-        self.relu = nn.ReLU(inplace=True)
-
-        if in_channels != out_channels:
-            self.shortcut = nn.Sequential(
-                nn.Conv2d(in_channels, out_channels, 1, bias=False),
-                nn.BatchNorm2d(out_channels),
-            )
-        else:
-            self.shortcut = nn.Identity()
+        self.post = nn.Sequential(
+            nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(channels),
+        )
+        self.activation = nn.ReLU(inplace=True)
 
     def forward(self, x):
-        shortcut = self.shortcut(x)
+        identity = x
+        z = self.pre(x)
 
-        x = self.relu(self.bn1(self.conv1(x)))
-        x = self.bn2(self.conv2(x))
+        # Direction vector, normalized over feature channels at each pixel.
+        k = self.k_branch(z)
+        k = F.normalize(k, p=2, dim=1, eps=1e-6)
 
-        return self.relu(x + shortcut)
+        # Scalar target/value and gated update strength at each pixel.
+        v = self.v_branch(z)
+        beta = 2.0 * self.beta_branch(z)
+
+        # Channel-wise projection of the input feature onto direction k.
+        projection = torch.sum(k * z, dim=1, keepdim=True)
+
+        # Deep Delta update.
+        delta = beta * k * (v - projection)
+        updated = z + delta
+
+        return self.activation(identity + self.post(updated))
 
 
-class EncoderBlock(nn.Module):
+class ConvDown(nn.Module):
     def __init__(self, in_channels, out_channels):
         super().__init__()
-        self.block = ResidualBlock(in_channels, out_channels)
-        self.pool = nn.MaxPool2d(2)
+        self.down = nn.Sequential(
+            nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=2, padding=1, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True),
+        )
+        self.delta = DeepDeltaBlock(out_channels)
 
     def forward(self, x):
-        features = self.block(x)
-        return features, self.pool(features)
+        return self.delta(self.down(x))
 
 
-class DecoderBlock(nn.Module):
+class ConvUp(nn.Module):
     def __init__(self, in_channels, skip_channels, out_channels):
         super().__init__()
-
-        self.up = nn.ConvTranspose2d(
-            in_channels, out_channels, kernel_size=2, stride=2
+        self.up = nn.Sequential(
+            nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True),
         )
-
-        self.block = ResidualBlock(
-            out_channels + skip_channels,
-            out_channels,
+        self.fuse = nn.Sequential(
+            nn.Conv2d(out_channels + skip_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True),
         )
+        self.delta = DeepDeltaBlock(out_channels)
 
     def forward(self, x, skip):
+        x = F.interpolate(x, size=skip.shape[-2:], mode="bilinear", align_corners=False)
         x = self.up(x)
-
-        # Handles any one-pixel mismatch caused by future size changes.
-        if x.shape[-2:] != skip.shape[-2:]:
-            x = nn.functional.interpolate(
-                x, size=skip.shape[-2:], mode="bilinear", align_corners=False
-            )
-
         x = torch.cat([x, skip], dim=1)
-        return self.block(x)
+        x = self.fuse(x)
+        return self.delta(x)
 
 
 class ResUNet(nn.Module):
+    """
+    Deep Delta Learning-based U-Net adaptation for binary MRI tumor segmentation.
+
+    Kept under the name ResUNet for compatibility with existing project imports:
+        from models.resunet import ResUNet
+
+    Input:  [B, 1, H, W]
+    Output: [B, 1, H, W] logits (use sigmoid for probabilities)
+    """
+
     def __init__(self, in_channels=1, out_channels=1):
         super().__init__()
 
-        self.enc1 = EncoderBlock(in_channels, 64)
-        self.enc2 = EncoderBlock(64, 128)
-        self.enc3 = EncoderBlock(128, 256)
+        self.stem = nn.Sequential(
+            nn.Conv2d(in_channels, 32, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(32),
+            nn.ReLU(inplace=True),
+        )
+        self.stem_delta = DeepDeltaBlock(32)
 
-        self.bottleneck = ResidualBlock(256, 512)
+        self.enc1 = ConvDown(32, 64)
+        self.enc2 = ConvDown(64, 128)
+        self.enc3 = ConvDown(128, 256)
 
-        self.dec3 = DecoderBlock(512, 256, 256)
-        self.dec2 = DecoderBlock(256, 128, 128)
-        self.dec1 = DecoderBlock(128, 64, 64)
+        self.bottleneck = nn.Sequential(
+            nn.Conv2d(256, 256, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(256),
+            nn.ReLU(inplace=True),
+            DeepDeltaBlock(256),
+        )
 
-        self.output = nn.Conv2d(64, out_channels, 1)
+        self.dec3 = ConvUp(256, 256, 256)
+        self.dec2 = ConvUp(256, 128, 128)
+        self.dec1 = ConvUp(128, 64, 64)
+        self.dec0 = ConvUp(64, 32, 32)
+
+        self.output = nn.Conv2d(32, out_channels, kernel_size=1)
 
     def forward(self, x):
-        skip1, x = self.enc1(x)
-        skip2, x = self.enc2(x)
-        skip3, x = self.enc3(x)
+        s0 = self.stem_delta(self.stem(x))  # full resolution
+        s1 = self.enc1(s0)                 # 1/2
+        s2 = self.enc2(s1)                 # 1/4
+        s3 = self.enc3(s2)                 # 1/8
+        b = self.bottleneck(s3)
 
-        x = self.bottleneck(x)
-
-        x = self.dec3(x, skip3)
-        x = self.dec2(x, skip2)
-        x = self.dec1(x, skip1)
+        x = self.dec3(b, s3)
+        x = self.dec2(x, s2)
+        x = self.dec1(x, s1)
+        x = self.dec0(x, s0)
 
         return self.output(x)
