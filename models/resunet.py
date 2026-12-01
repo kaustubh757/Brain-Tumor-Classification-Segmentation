@@ -4,17 +4,7 @@ import torch.nn.functional as F
 
 
 class DeepDeltaBlock(nn.Module):
-    """
-    Experimental Deep Delta block adapted for 2D CNN feature maps.
-
-    Feature-map version of a gated directional update:
-        X_new = X + beta * k * (v - <k, X>)
-
-    k is normalized across channels at each spatial location.
-    v and beta are scalar maps at each spatial location.
-    beta is constrained to (0, 2).
-    """ 
-
+    
     def __init__(self, channels: int):
         super().__init__()
         self.pre = nn.Sequential(
